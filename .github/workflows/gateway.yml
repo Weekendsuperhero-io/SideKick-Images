@@ -35,7 +35,7 @@ jobs:
           persist-credentials: false
 
       - name: Build
-        run: docker buildx build --platform linux/arm64 --provenance=false --load -t gateway:build gateway
+        run: docker buildx build --file gateway/GatewayDockerfile --platform linux/arm64 --provenance=false --load -t gateway:build gateway
 
       - name: Check it has what the gateway runs
         run: docker run --rm gateway:build sh -c 'command -v nft && command -v dnsmasq && command -v sysctl && nft --version && dnsmasq --version | head -1'
@@ -58,13 +58,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          alpine=$(docker run --rm gateway:build cat /etc/alpine-release)
-          tag="$alpine-$(date -u +%Y%m%d)-${GITHUB_SHA::7}"
-          docker tag gateway:build "$IMAGE:$tag"
-          docker push "$IMAGE:$tag"
-          reference=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE:$tag")
+          # The image's version is the Alpine release it's built on; latest is the newest build.
+          version=$(docker run --rm gateway:build cat /etc/alpine-release)
+          for tag in "$version" latest; do
+            docker tag gateway:build "$IMAGE:$tag"
+            docker push "$IMAGE:$tag"
+          done
+          reference=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE:$version")
+          # A rebuild on the same Alpine release moves its tags; each build keeps its own release and sources.
+          release="gateway-$version-$GITHUB_RUN_NUMBER"
           {
-            echo "The gateway image on Alpine $alpine, built from ${GITHUB_SHA::7}:"
+            echo "The gateway image on Alpine $version, build $GITHUB_RUN_NUMBER from ${GITHUB_SHA::7}, tagged \`$version\` and \`latest\`:"
             echo
             echo '```'
             echo "$reference"
@@ -73,6 +77,6 @@ jobs:
             echo "SideKick pins it by that digest. packages.txt lists every package in it with its licence;"
             echo "gateway-sources.tar.gz holds each package's build recipe and source, as Alpine built it."
           } > notes.md
-          gh release create "gateway-$tag" packages.txt gateway-sources.tar.gz --title "Gateway $tag" --notes-file notes.md
+          gh release create "$release" packages.txt gateway-sources.tar.gz --title "Gateway $version (build $GITHUB_RUN_NUMBER)" --notes-file notes.md
           echo "### Published" >> "$GITHUB_STEP_SUMMARY"
           echo "\`$reference\`" >> "$GITHUB_STEP_SUMMARY"
