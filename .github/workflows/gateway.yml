@@ -1,0 +1,78 @@
+name: Gateway image
+
+# Builds the gateway image and collects the source of every package in it. On main it also publishes the image
+# to ghcr.io and a release holding the package list and the sources, so the image and its GPL source are published
+# together. Only GitHub's own token: no stored secrets.
+
+on:
+  pull_request:
+    paths: ["gateway/**", "scripts/collect-sources.sh", ".github/workflows/gateway.yml"]
+  push:
+    branches: [main]
+    paths: ["gateway/**", "scripts/collect-sources.sh", ".github/workflows/gateway.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gateway-${{ github.ref }}
+
+env:
+  IMAGE: ghcr.io/weekendsuperhero-io/sidekick-gateway
+  ALPINE: mirror.gcr.io/library/alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+
+jobs:
+  build:
+    # Apple silicon VMs run it, so it's built for arm64, on an arm64 runner.
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: write # the release with the sources, on main
+      packages: write # ghcr.io, on main
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build
+        run: docker buildx build --platform linux/arm64 --provenance=false --load -t gateway:build gateway
+
+      - name: Check it has what the gateway runs
+        run: docker run --rm gateway:build sh -c 'command -v nft && command -v dnsmasq && command -v sysctl && nft --version && dnsmasq --version | head -1'
+
+      - name: List its packages
+        run: |
+          docker run --rm gateway:build apk list --installed | sort > packages.txt
+          docker run --rm gateway:build cat /lib/apk/db/installed > installed
+          cat packages.txt
+
+      - name: Collect the source of every package
+        run: |
+          docker run --rm -v "$PWD:/work" -w /work "$ALPINE" sh scripts/collect-sources.sh installed sources
+          tar -czf gateway-sources.tar.gz sources
+          ls -lh gateway-sources.tar.gz
+
+      - name: Publish the image and its sources
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          alpine=$(docker run --rm gateway:build cat /etc/alpine-release)
+          tag="$alpine-$(date -u +%Y%m%d)-${GITHUB_SHA::7}"
+          docker tag gateway:build "$IMAGE:$tag"
+          docker push "$IMAGE:$tag"
+          reference=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE:$tag")
+          {
+            echo "The gateway image on Alpine $alpine, built from ${GITHUB_SHA::7}:"
+            echo
+            echo '```'
+            echo "$reference"
+            echo '```'
+            echo
+            echo "SideKick pins it by that digest. packages.txt lists every package in it with its licence;"
+            echo "gateway-sources.tar.gz holds each package's build recipe and source, as Alpine built it."
+          } > notes.md
+          gh release create "gateway-$tag" packages.txt gateway-sources.tar.gz --title "Gateway $tag" --notes-file notes.md
+          echo "### Published" >> "$GITHUB_STEP_SUMMARY"
+          echo "\`$reference\`" >> "$GITHUB_STEP_SUMMARY"

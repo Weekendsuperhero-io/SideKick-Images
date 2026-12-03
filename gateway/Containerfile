@@ -1,0 +1,14 @@
+# The gateway SideKick runs in front of every job VM: Linux's firewall (nftables) and a small name server
+# (dnsmasq) on Alpine, nothing more. SideKick starts it with its own script; the image has no entry point.
+#
+# Alpine 3.22 as Docker publishes it, pinned by digest, from Google's mirror of Docker Hub.
+FROM mirror.gcr.io/library/alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+
+# Alpine's own signed packages, the base's brought up to date with Alpine's fixes first. apk checks each
+# signature as it installs.
+RUN apk upgrade --no-cache && apk add --no-cache nftables dnsmasq
+
+LABEL org.opencontainers.image.title="SideKick gateway" \
+      org.opencontainers.image.description="Alpine Linux with nftables and dnsmasq: the network gateway SideKick runs in front of its job VMs." \
+      org.opencontainers.image.source="https://github.com/Weekendsuperhero-io/sidekick-images" \
+      org.opencontainers.image.documentation="https://github.com/Weekendsuperhero-io/sidekick-images/tree/main/gateway"
